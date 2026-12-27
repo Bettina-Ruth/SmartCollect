@@ -1,0 +1,17 @@
+.DS_Store
+
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+.env
+.env.*
+!.env.example
+
+dist/
+build/
+
+ml/model.pkl
+ml/model_corrupted_backup.pkl

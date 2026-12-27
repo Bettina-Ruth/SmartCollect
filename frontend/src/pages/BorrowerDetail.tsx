@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
     ArrowLeft,
@@ -9,7 +9,6 @@ import {
     Activity,
     Clock,
     FileText,
-    Bot,
     Send,
     CheckCircle2,
     Mail,
@@ -19,80 +18,10 @@ import {
 import Card from '../components/Card';
 import Badge from '../components/Badge';
 import { apiService } from '../services/api';
-import type { Borrower } from '../services/api';
+import type { Borrower, MlPrediction } from '../services/api';
 import './BorrowerDetail.css';
 
-interface ChatMessage {
-    id: string;
-    sender: 'assistant' | 'borrower';
-    text: string;
-}
-
 type MessageChannel = 'WhatsApp' | 'Email' | 'SMS';
-
-const QUICK_ACTIONS = [
-    'View EMI Amount',
-    'Payment Options',
-    'Request Extension',
-    'Request Assistance',
-    'Talk to Recovery Agent',
-];
-
-function buildGreeting(borrower: Borrower): string {
-    const firstName = borrower.name.split(' ')[0];
-    const overdueNote = borrower.daysPastDue > 0
-        ? ` Your account is currently ${borrower.daysPastDue} day(s) past due.`
-        : '';
-
-    return `Hi ${firstName}, I'm your Repayment Assistant for your ${borrower.loanType} loan. Your current EMI is ₹${borrower.emiAmount.toLocaleString('en-IN')}.${overdueNote} How can I help you today?`;
-}
-
-function getAssistantReply(userText: string, borrower: Borrower): string {
-    const lower = userText.toLowerCase();
-    const emi = `₹${borrower.emiAmount.toLocaleString('en-IN')}`;
-
-    if (lower.includes('emi')) {
-        return `Your current EMI for your ${borrower.loanType} is ${emi}, due on the 15th of every month.`;
-    }
-
-    if (lower.includes('payment option')) {
-        return `You can repay via UPI, NetBanking, Debit Card, or at your nearest branch. Would you like a payment link sent to your registered mobile number?`;
-    }
-
-    if (lower.includes('extension')) {
-        return `I've noted your request for a payment extension. A recovery agent will review your account and get back to you within 24 hours with available options.`;
-    }
-
-    if (
-        lower.includes("can't pay") ||
-        lower.includes('cannot pay') ||
-        lower.includes('can not pay') ||
-        lower.includes('full amount') ||
-        lower.includes('assistance')
-    ) {
-        return `I understand. You can request repayment assistance or discuss available payment arrangements with a recovery agent.`;
-    }
-
-    if (
-        lower.includes('recovery agent') ||
-        lower.includes('agent') ||
-        lower.includes('talk to')
-    ) {
-        return `Connecting you to a recovery agent. Someone from our team will call you on your registered number shortly to discuss your account.`;
-    }
-
-    if (
-        lower.includes('overdue') ||
-        lower.includes('past due') ||
-        lower.includes('status')
-    ) {
-        return borrower.daysPastDue > 0
-            ? `Your account currently shows ${borrower.daysPastDue} day(s) past due. Clearing this at the earliest will help avoid additional charges and protect your credit score.`
-            : `Good news — your account has no overdue payments at the moment. You're all caught up!`;
-    }
-
-    return `I can help with your EMI amount, payment options, overdue status, extension requests, repayment assistance, or connecting you to a recovery agent. What would you like to know?`;
-}
 
 export default function BorrowerDetail() {
     const { id } = useParams<{ id: string }>();
@@ -101,17 +30,14 @@ export default function BorrowerDetail() {
     const [borrower, setBorrower] = useState<Borrower | null>(null);
     const [loading, setLoading] = useState(true);
 
-    const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
-    const [chatInput, setChatInput] = useState('');
-    const [isAssistantTyping, setIsAssistantTyping] = useState(false);
-    const [shareStatus, setShareStatus] = useState<string | null>(null);
+    const [mlPrediction, setMlPrediction] = useState<MlPrediction | null>(null);
+    const [mlLoading, setMlLoading] = useState(false);
 
     const [messageChannel, setMessageChannel] = useState<MessageChannel>('WhatsApp');
     const [messageVersion, setMessageVersion] = useState(0);
     const [messageStatus, setMessageStatus] = useState<string | null>(null);
 
-    const chatEndRef = useRef<HTMLDivElement>(null);
-    const messageIdRef = useRef(0);
+    const [mlError, setMlError] = useState(false);
 
     useEffect(() => {
         if (!id) return;
@@ -130,64 +56,40 @@ export default function BorrowerDetail() {
         fetchBorrower();
     }, [id]);
 
-    useEffect(() => {
-        if (borrower && chatMessages.length === 0) {
-            messageIdRef.current += 1;
+    
 
-            setChatMessages([
-                {
-                    id: `msg-${messageIdRef.current}`,
-                    sender: 'assistant',
-                    text: buildGreeting(borrower),
-                },
-            ]);
-        }
-    }, [borrower]);
+useEffect(() => {
+    if (!borrower) return;
 
-    useEffect(() => {
-        chatEndRef.current?.scrollIntoView({
-            behavior: 'smooth',
+    let cancelled = false;
+
+    setMlPrediction(null);
+    setMlError(false);
+    setMlLoading(true);
+
+    apiService
+        .predictBorrowerRisk(borrower.id)
+        .then((result) => {
+            if (!cancelled) {
+                setMlPrediction(result);
+            }
+        })
+        .catch((error) => {
+            console.error('ML prediction failed:', error);
+            if (!cancelled) {
+                setMlError(true);
+            }
+        })
+        .finally(() => {
+            if (!cancelled) {
+                setMlLoading(false);
+            }
         });
-    }, [chatMessages, isAssistantTyping]);
 
-    const handleSendMessage = (rawText?: string) => {
-        const text = (rawText ?? chatInput).trim();
-
-        if (!text || !borrower || isAssistantTyping) return;
-
-        messageIdRef.current += 1;
-
-        const borrowerMsg: ChatMessage = {
-            id: `msg-${messageIdRef.current}`,
-            sender: 'borrower',
-            text,
-        };
-
-        setChatMessages((prev) => [...prev, borrowerMsg]);
-        setChatInput('');
-        setIsAssistantTyping(true);
-
-        setTimeout(() => {
-            messageIdRef.current += 1;
-
-            const reply = getAssistantReply(text, borrower);
-
-            setChatMessages((prev) => [
-                ...prev,
-                {
-                    id: `msg-${messageIdRef.current}`,
-                    sender: 'assistant',
-                    text: reply,
-                },
-            ]);
-
-            setIsAssistantTyping(false);
-        }, 550);
+    return () => {
+        cancelled = true;
     };
-
-    const handleShareAssistant = () => {
-        setShareStatus('Repayment Assistant prepared for borrower');
-    };
+}, [borrower?.id]);
 
     const getCommunicationMessage = () => {
         if (!borrower) return '';
@@ -240,7 +142,7 @@ Recovery Team`,
 
         const whatsappMessages = [
             `This is a gentle reminder regarding your ${borrower.loanType} EMI of ₹${emi}, which requires attention. If you are facing temporary difficulties, we can help you explore available assistance options.`,
-            `Your ${borrower.loanType} EMI of ₹${emi} requires your attention. Please use the repayment option below or request assistance if you are unable to pay at this time.`,
+            `Your ${borrower.loanType} EMI of ₹${emi} requires your attention. Please complete the payment or request assistance if you are unable to pay at this time.`,
             `We are reaching out regarding your ${borrower.loanType} EMI of ₹${emi}. If you need help with repayment, our recovery team can assist you with available options.`,
         ];
 
@@ -287,7 +189,11 @@ Recovery Team`,
         return 'success';
     };
 
-    const riskVariant = getRiskVariant(borrower.riskCategory);
+    const displayRiskScore = mlPrediction?.riskScore ?? borrower.riskScore;
+    const displayRiskCategory = mlPrediction?.riskCategory ?? borrower.riskCategory;
+    const displayRecommendedAction = mlPrediction?.recommendedAction ?? borrower.recommendedAction;
+
+    const riskVariant = getRiskVariant(displayRiskCategory);
     const firstName = borrower.name.split(' ')[0];
     const emi = borrower.emiAmount.toLocaleString('en-IN');
 
@@ -352,7 +258,7 @@ Recovery Team`,
                             variant={riskVariant}
                             className="mb-6"
                         >
-                            {borrower.riskCategory} Risk
+                            {displayRiskCategory} Risk
                         </Badge>
 
                         <div className="contact-info border-t pt-4 text-left">
@@ -448,9 +354,17 @@ Recovery Team`,
 
                 <div className="detail-main">
                     <Card
-                        title="AI Risk Analysis"
+                        title="Risk Analysis"
                         className="mb-6"
                     >
+                        {mlLoading && <p>Generating ML prediction...</p>}
+
+                        {mlError && (
+                            <p className="text-danger">
+                                ML service unavailable. Showing stored risk information.
+                            </p>
+                        )}
+
                         <div className="flex items-center gap-6 mb-8">
                             <div className="risk-score-display">
                                 <div
@@ -459,59 +373,44 @@ Recovery Team`,
                                     <Activity size={32} />
 
                                     <span className="score-value">
-                                        {borrower.riskScore}
+                                        {displayRiskScore}
                                     </span>
                                 </div>
 
                                 <span className="score-desc">
-                                    AI Risk Score (out of 100)
+                                    Risk Score (out of 100)
+                                    {mlLoading && ' · updating…'}
                                 </span>
                             </div>
 
                             <div className="flex-1 max-w-md">
                                 <h4 className="mb-3 font-medium text-sm text-secondary uppercase tracking-wider">
-                                    Top Risk Drivers
+                                    Model Assessment
                                 </h4>
 
-                                <ul className="risk-drivers-list">
-                                    <li>
-                                        <span className="driver-bullet bg-danger"></span>
-                                        <span>
-                                            Missed 2 consecutive payments in
-                                            last 3 months
-                                        </span>
-                                    </li>
-
-                                    <li>
-                                        <span className="driver-bullet bg-warning"></span>
-                                        <span>
-                                            Recent decline in monthly average
-                                            balance
-                                        </span>
-                                    </li>
-
-                                    <li>
-                                        <span className="driver-bullet bg-warning"></span>
-                                        <span>
-                                            High credit utilization across
-                                            other facilities
-                                        </span>
-                                    </li>
-                                </ul>
+                                {mlPrediction?.prediction ? (
+                                    <p>{mlPrediction.prediction}</p>
+                                ) : (
+                                    <p className="text-sm text-muted">
+                                        {mlLoading
+                                            ? 'Generating model assessment...'
+                                            : mlError
+                                                ? 'Model assessment unavailable. Displaying stored risk information.'
+                                                : 'No model assessment available.'}
+                                    </p>
+                                )}
                             </div>
                         </div>
 
                         <div className="recommendation-box">
-                            <h4>AI Recommended Strategy</h4>
+                            <h4>
+                                {mlPrediction
+                                    ? 'ML Recommended Action'
+                                    : 'Stored Recommended Action'}
+                            </h4>
 
                             <p className="font-medium text-blue mb-2">
-                                {borrower.recommendedAction}
-                            </p>
-
-                            <p className="text-sm text-muted mb-4">
-                                Based on the borrower's digital footprint and
-                                historical recovery patterns, this strategy
-                                provides a targeted recovery approach.
+                                {displayRecommendedAction}
                             </p>
                         </div>
                     </Card>
@@ -573,34 +472,6 @@ Recovery Team`,
                                             {getCommunicationMessage()}
                                         </p>
 
-                                        <p>
-                                            Please select an option below to
-                                            continue.
-                                        </p>
-
-                                        <div className="whatsapp-actions">
-                                            <button
-                                                className="wa-btn"
-                                                onClick={() =>
-                                                    setMessageStatus(
-                                                        'Payment option selected.'
-                                                    )
-                                                }
-                                            >
-                                                Pay ₹{emi}
-                                            </button>
-
-                                            <button
-                                                className="wa-btn"
-                                                onClick={() =>
-                                                    setMessageStatus(
-                                                        'Assistance request selected.'
-                                                    )
-                                                }
-                                            >
-                                                Request Help
-                                            </button>
-                                        </div>
                                     </div>
                                 ) : messageChannel === 'Email' ? (
                                     <div className="message-text-preview">
@@ -677,117 +548,6 @@ Recovery Team`,
                         </div>
                     </Card>
 
-                    <Card
-                        title="Borrower Repayment Assistant"
-                        className="mt-6"
-                    >
-                        <div className="assistant-intro">
-                            <p className="text-sm text-muted">
-                                Preview of the self-service assistant{' '}
-                                {firstName} will see once this is shared with
-                                them.
-                            </p>
-
-                            <button
-                                className="btn btn-primary text-sm py-1"
-                                onClick={handleShareAssistant}
-                            >
-                                <Bot size={16} />
-                                Send Repayment Assistant
-                            </button>
-                        </div>
-
-                        {shareStatus && (
-                            <div className="assistant-share-status">
-                                <CheckCircle2 size={16} />
-                                <span>{shareStatus}</span>
-                            </div>
-                        )}
-
-                        <div className="assistant-chat-window">
-                            {chatMessages.map((msg) => (
-                                <div
-                                    key={msg.id}
-                                    className={`assistant-chat-row assistant-chat-row-${msg.sender}`}
-                                >
-                                    <div
-                                        className={`assistant-chat-avatar assistant-chat-avatar-${msg.sender}`}
-                                    >
-                                        {msg.sender === 'assistant' ? (
-                                            <Bot size={14} />
-                                        ) : (
-                                            borrower.name.charAt(0)
-                                        )}
-                                    </div>
-
-                                    <div className="assistant-chat-bubble">
-                                        {msg.text}
-                                    </div>
-                                </div>
-                            ))}
-
-                            {isAssistantTyping && (
-                                <div className="assistant-chat-row assistant-chat-row-assistant">
-                                    <div className="assistant-chat-avatar assistant-chat-avatar-assistant">
-                                        <Bot size={14} />
-                                    </div>
-
-                                    <div className="assistant-chat-bubble assistant-chat-bubble-typing">
-                                        <span className="assistant-typing-dot"></span>
-                                        <span className="assistant-typing-dot"></span>
-                                        <span className="assistant-typing-dot"></span>
-                                    </div>
-                                </div>
-                            )}
-
-                            <div ref={chatEndRef} />
-                        </div>
-
-                        <div className="assistant-quick-actions">
-                            {QUICK_ACTIONS.map((action) => (
-                                <button
-                                    key={action}
-                                    className="assistant-quick-action-btn"
-                                    onClick={() =>
-                                        handleSendMessage(action)
-                                    }
-                                    disabled={isAssistantTyping}
-                                >
-                                    {action}
-                                </button>
-                            ))}
-                        </div>
-
-                        <div className="assistant-chat-input-row">
-                            <input
-                                type="text"
-                                className="assistant-chat-input"
-                                placeholder="Type a message as the borrower..."
-                                value={chatInput}
-                                onChange={(e) =>
-                                    setChatInput(e.target.value)
-                                }
-                                onKeyDown={(e) => {
-                                    if (e.key === 'Enter') {
-                                        handleSendMessage();
-                                    }
-                                }}
-                                disabled={isAssistantTyping}
-                            />
-
-                            <button
-                                className="assistant-chat-send-btn"
-                                onClick={() => handleSendMessage()}
-                                disabled={
-                                    isAssistantTyping ||
-                                    !chatInput.trim()
-                                }
-                                title="Send"
-                            >
-                                <Send size={16} />
-                            </button>
-                        </div>
-                    </Card>
                 </div>
             </div>
         </div>

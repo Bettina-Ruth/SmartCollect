@@ -1,6 +1,7 @@
 const express = require('express');
 const cors = require('cors');
 const { PrismaClient } = require('@prisma/client');
+const { buildFeaturesFromBorrower, callMlPredict } = require('./mlClient');
 
 const app = express();
 const prisma = new PrismaClient();
@@ -94,6 +95,88 @@ app.get('/api/borrowers/:id', async (req, res) => {
     } catch (error) {
         console.error(`Failed to fetch borrower ${req.params.id}:`, error);
         res.status(500).json({ error: 'Failed to fetch borrower' });
+    }
+});
+
+// --- ML endpoints -----------------------------------------------------
+// These call out to the Python FastAPI ML service (see ml/service.py).
+// Architecture: React -> Express (:5001) -> Postgres
+//                                  \-> FastAPI ML service (:8000) -> RandomForest
+
+app.post('/api/ml/predict', async (req, res) => {
+    const { borrowerId } = req.body || {};
+
+    if (!borrowerId) {
+        return res.status(400).json({ error: 'borrowerId is required' });
+    }
+
+    try {
+        const borrower = await prisma.borrower.findUnique({
+            where: { id: borrowerId },
+            include: {
+                loans: {
+                    orderBy: { createdAt: 'asc' },
+                    include: { payments: true },
+                },
+            },
+        });
+
+        if (!borrower) {
+            return res.status(404).json({ error: 'Borrower not found' });
+        }
+
+        const [primaryLoan] = borrower.loans;
+        const features = buildFeaturesFromBorrower(
+            borrower,
+            primaryLoan,
+            primaryLoan ? primaryLoan.payments : []
+        );
+        const prediction = await callMlPredict(features);
+
+        res.json({ borrowerId: borrower.id, ...prediction });
+    } catch (error) {
+        console.error(`ML prediction failed for borrower ${borrowerId}:`, error);
+        const status = error.statusCode || 500;
+        res.status(status).json({ error: error.message || 'ML prediction failed' });
+    }
+});
+
+app.post('/api/ml/predict-all', async (req, res) => {
+    try {
+        const borrowers = await prisma.borrower.findMany({
+            include: {
+                loans: {
+                    orderBy: { createdAt: 'asc' },
+                    include: { payments: true },
+                },
+            },
+        });
+
+        const results = await Promise.all(
+            borrowers.map(async (borrower) => {
+                try {
+                    const [primaryLoan] = borrower.loans;
+                    const features = buildFeaturesFromBorrower(
+                        borrower,
+                        primaryLoan,
+                        primaryLoan ? primaryLoan.payments : []
+                    );
+                    const prediction = await callMlPredict(features);
+                    return { borrowerId: borrower.id, ...prediction };
+                } catch (error) {
+                    console.error(`ML prediction failed for borrower ${borrower.id}:`, error);
+                    return {
+                        borrowerId: borrower.id,
+                        error: error.message || 'ML prediction failed',
+                    };
+                }
+            })
+        );
+
+        res.json(results);
+    } catch (error) {
+        console.error('Failed to run predict-all:', error);
+        res.status(500).json({ error: 'Failed to run predictions for all borrowers' });
     }
 });
 

@@ -30,6 +30,14 @@ export interface Borrower {
     loans?: Loan[];
 }
 
+export interface MlPrediction {
+    borrowerId: string;
+    riskScore: number;
+    riskCategory: 'High' | 'Medium' | 'Low';
+    prediction: string;
+    recommendedAction: string;
+}
+
 const API_URL = 'http://localhost:5001/api';
 
 export const apiService = {
@@ -48,6 +56,19 @@ export const apiService = {
         }
         if (!response.ok) {
             throw new Error(`Failed to fetch borrower ${id}: ${response.status}`);
+        }
+        return await response.json();
+    },
+
+    predictBorrowerRisk: async (borrowerId: string): Promise<MlPrediction> => {
+        const response = await fetch(`${API_URL}/ml/predict`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ borrowerId }),
+        });
+        if (!response.ok) {
+            const data = await response.json().catch(() => null);
+            throw new Error((data && data.error) || `ML prediction failed: ${response.status}`);
         }
         return await response.json();
     },
